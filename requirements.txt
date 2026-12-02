@@ -1,0 +1,7 @@
+pyTelegramBotAPI
+openpyxl
+opencv-python-headless
+numpy
+pandas
+joblib
+tensorflow-cpu
