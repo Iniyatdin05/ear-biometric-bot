@@ -14,6 +14,7 @@ import tensorflow as tf
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID")
+ARCHIVE_FOLDER_ID = os.environ.get("ARCHIVE_FOLDER_ID") or "1TSqW_yZGVgwLtDhh6Olj5-dQwiuwaZZU"
 GOOGLE_CREDENTIALS_JSON = os.environ.get("GOOGLE_CREDENTIALS_JSON")
 
 bot = telebot.TeleBot(BOT_TOKEN)
@@ -64,13 +65,37 @@ def download_file_from_drive(filename, target_path):
         return False
 
 
-def upload_file_to_drive(file_path, filename):
+def get_or_create_drive_folder(service, folder_name, parent_id):
+    query = (
+        f"'{parent_id}' in parents and name='{folder_name}' "
+        f"and mimeType='application/vnd.google-apps.folder' and trashed=false"
+    )
+    results = service.files().list(q=query, fields="files(id, name)").execute()
+    folders = results.get("files", [])
+    if folders:
+        return folders[0]["id"]
+
+    file_metadata = {
+        "name": folder_name,
+        "mimeType": "application/vnd.google-apps.folder",
+        "parents": [parent_id],
+    }
+    folder = service.files().create(body=file_metadata, fields="id").execute()
+    return folder["id"]
+
+
+def upload_file_to_drive(file_path, filename, subfolder_name=None, parent_root_id=None):
     try:
         service = get_drive_service()
-        if not service or not DRIVE_FOLDER_ID:
+        root_id = parent_root_id or DRIVE_FOLDER_ID
+        if not service or not root_id:
             return False
 
-        query = f"'{DRIVE_FOLDER_ID}' in parents and name='{filename}' and trashed=false"
+        parent_id = root_id
+        if subfolder_name:
+            parent_id = get_or_create_drive_folder(service, subfolder_name, root_id)
+
+        query = f"'{parent_id}' in parents and name='{filename}' and trashed=false"
         results = service.files().list(q=query, fields="files(id, name)").execute()
         files = results.get("files", [])
 
@@ -79,7 +104,7 @@ def upload_file_to_drive(file_path, filename):
             file_id = files[0]["id"]
             service.files().update(fileId=file_id, media_body=media).execute()
         else:
-            file_metadata = {"name": filename, "parents": [DRIVE_FOLDER_ID]}
+            file_metadata = {"name": filename, "parents": [parent_id]}
             service.files().create(
                 body=file_metadata, media_body=media, fields="id"
             ).execute()
@@ -107,6 +132,10 @@ def load_resources():
         model = tf.keras.models.load_model(MODEL_PATH)
     if os.path.exists(ENCODER_PATH):
         label_encoder = joblib.load(ENCODER_PATH)
+        if hasattr(label_encoder, "classes_"):
+            print(
+                f"Yuklangan sinflar ({len(label_encoder.classes_)} ta): {list(label_encoder.classes_)}"
+            )
 
 
 load_resources()
@@ -115,13 +144,17 @@ load_resources()
 def preprocess_image(img_bytes):
     nparr = np.frombuffer(img_bytes, np.uint8)
     img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     img = cv2.resize(img, (128, 128))
-    img = img / 255.0
+    img = img.astype("float32") / 255.0
     return np.expand_dims(img, axis=0)
 
 
 @bot.message_handler(commands=["start"])
 def send_welcome(message):
+    user_states[message.chat.id] = None
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
     btn1 = types.KeyboardButton("🔍 Quloqni aniqlash")
     btn2 = types.KeyboardButton("➕ Yangi quloq qo'shish")
@@ -149,8 +182,12 @@ def start_addition(message):
     func=lambda message: user_states.get(message.chat.id) == "addition_name"
 )
 def get_person_name(message):
-    user_states[message.chat.id] = {"state": "addition_photo", "name": message.text}
-    bot.reply_to(message, f"Rahmat. Endi '{message.text}' uchun quloq rasmini yuboring.")
+    person_name = message.text.strip()
+    if not person_name:
+        bot.reply_to(message, "Iltimos, bo'sh bo'lmagan ism kiriting.")
+        return
+    user_states[message.chat.id] = {"state": "addition_photo", "name": person_name}
+    bot.reply_to(message, f"Rahmat. Endi '{person_name}' uchun quloq rasmini yuboring.")
 
 
 @bot.message_handler(content_types=["photo"])
@@ -171,14 +208,30 @@ def handle_photo(message):
             return
 
         img = preprocess_image(downloaded_file)
-        preds = model.predict(img)
-        idx = int(np.argmax(preds[0]))
-        confidence = float(preds[0][idx]) * 100
-        person_name = label_encoder.inverse_transform([idx])[0]
+        if img is None:
+            bot.reply_to(
+                message, "Rasmni o'qib bo'lmadi. Iltimos, boshqa rasm yuboring."
+            )
+            return
 
+        preds = model.predict(img, verbose=0)[0]
+        top_indices = np.argsort(preds)[::-1][:3]
+
+        top_name = label_encoder.inverse_transform([int(top_indices[0])])[0]
+        top_conf = float(preds[int(top_indices[0])]) * 100.0
+
+        other_lines = []
+        for idx in top_indices[1:]:
+            name_i = label_encoder.inverse_transform([int(idx)])[0]
+            conf_i = float(preds[int(idx)]) * 100.0
+            other_lines.append(f"• {name_i}: {conf_i:.2f}%")
+
+        others_text = "\n".join(other_lines)
         bot.reply_to(
             message,
-            f"👤 Shaxs: **{person_name}**\n📊 Ishonch foizi: **{confidence:.2f}%**",
+            f"👤 Eng yaqin moslik: **{top_name}**\n"
+            f"📊 Aniqlanish darajasi: **{top_conf:.2f}%**\n\n"
+            f"Boshqa yaqin variantlar:\n{others_text}",
             parse_mode="Markdown",
         )
         user_states[chat_id] = None
@@ -195,10 +248,16 @@ def handle_photo(message):
             f.write(downloaded_file)
 
         bot.reply_to(message, "Rasm saqlandi. Google Drive bilan sinxronlanmoqda...")
-        upload_file_to_drive(local_img_path, img_name)
+        upload_file_to_drive(
+            local_img_path,
+            img_name,
+            subfolder_name=person_name,
+            parent_root_id=ARCHIVE_FOLDER_ID,
+        )
         bot.reply_to(
             message,
-            f"✅ '{person_name}' uchun yangi quloq rasmi saqlandi va Drive bilan sinxronlashtirildi!",
+            f"✅ '{person_name}' uchun yangi quloq rasmi saqlandi va archive (1) papkasiga yuklandi!\n"
+            f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
         )
         user_states[chat_id] = None
 
