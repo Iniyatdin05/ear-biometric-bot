@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import cv2
 import joblib
@@ -35,6 +34,31 @@ os.makedirs(DATA_DIR, exist_ok=True)
 MODEL_PATH = os.path.join(DATA_DIR, "ear_biometric_model.h5")
 ENCODER_PATH = os.path.join(DATA_DIR, "label_encoder.pkl")
 META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
+
+ANGLES = [
+    ("full_face", "To'liq yuz (old tomondan) rasm (full_face)"),
+    ("left_close", "Chap quloq yaqin plan rasm (left_close)"),
+    ("left_medium", "Chap quloq o'rta plan rasm (left_medium)"),
+    ("left_wide", "Chap quloq keng plan rasm (left_wide)"),
+    ("right_close", "O'ng quloq yaqin plan rasm (right_close)"),
+    ("right_medium", "O'ng quloq o'rta plan rasm (right_medium)"),
+    ("right_wide", "O'ng quloq keng plan rasm (right_wide)"),
+]
+TOTAL_ANGLES = len(ANGLES)
+
+
+def main_menu_keyboard():
+    markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
+    btn1 = types.KeyboardButton("🔍 Quloqni aniqlash")
+    btn2 = types.KeyboardButton("➕ Yangi quloq qo'shish")
+    markup.add(btn1, btn2)
+    return markup
+
+
+def cancel_keyboard():
+    markup = types.ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
+    markup.add(types.KeyboardButton("❌ Bekor qilish"))
+    return markup
 
 
 def get_drive_service():
@@ -131,6 +155,31 @@ def get_or_create_drive_folder(service, folder_name, parent_id):
     return folder["id"]
 
 
+def resolve_unique_drive_filename(service, parent_id, desired_filename):
+    """Agar papkada shu nomli fayl bor bo'lsa, 'name (1).jpg' ko'rinishida yangi nom beradi."""
+    base, ext = os.path.splitext(desired_filename)
+    candidate = desired_filename
+    counter = 1
+
+    while True:
+        safe_name = candidate.replace("'", "\\'")
+        query = f"'{parent_id}' in parents and name='{safe_name}' and trashed=false"
+        results = (
+            service.files()
+            .list(
+                q=query,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        if not results.get("files", []):
+            return candidate
+        candidate = f"{base} ({counter}){ext}"
+        counter += 1
+
+
 def upload_file_to_drive(
     file_path, filename, subfolder_name=None, parent_root_id=None, mimetype="image/jpeg"
 ):
@@ -151,39 +200,18 @@ def upload_file_to_drive(
         if subfolder_name:
             parent_id = get_or_create_drive_folder(service, subfolder_name, root_id)
 
-        safe_name = filename.replace("'", "\\'")
-        query = f"'{parent_id}' in parents and name='{safe_name}' and trashed=false"
-        results = (
-            service.files()
-            .list(
-                q=query,
-                fields="files(id, name)",
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
-            )
-            .execute()
-        )
-        files = results.get("files", [])
-
+        final_name = resolve_unique_drive_filename(service, parent_id, filename)
         media = MediaFileUpload(file_path, mimetype=mimetype, resumable=True)
-        if files:
-            file_id = files[0]["id"]
-            service.files().update(
-                fileId=file_id,
-                media_body=media,
-                supportsAllDrives=True,
-            ).execute()
-        else:
-            file_metadata = {"name": filename, "parents": [parent_id]}
-            service.files().create(
-                body=file_metadata,
-                media_body=media,
-                fields="id",
-                supportsAllDrives=True,
-            ).execute()
+        file_metadata = {"name": final_name, "parents": [parent_id]}
+        service.files().create(
+            body=file_metadata,
+            media_body=media,
+            fields="id",
+            supportsAllDrives=True,
+        ).execute()
 
-        print(f"{filename} -> '{subfolder_name or root_id}' papkasiga yuklandi.")
-        return True, None
+        print(f"{final_name} -> '{subfolder_name or root_id}' papkasiga yuklandi.")
+        return True, final_name
     except Exception as e:
         err_text = str(e)
         print(f"Drive'ga yuklashda xatolik ({filename}): {err_text}")
@@ -226,30 +254,54 @@ def preprocess_image(img_bytes):
     return np.expand_dims(img, axis=0)
 
 
+def ask_next_angle(chat_id, person_name, step_index, prefix_text=""):
+    _, angle_desc = ANGLES[step_index]
+    text = (
+        f"{prefix_text}"
+        f"📸 **{step_index + 1}/{TOTAL_ANGLES}-rasm** ('{person_name}'):\n"
+        f"Iltimos, **{angle_desc}**ni yuboring."
+    )
+    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=cancel_keyboard())
+
+
 @bot.message_handler(commands=["start"])
 def send_welcome(message):
     user_states[message.chat.id] = None
-    markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    btn1 = types.KeyboardButton("🔍 Quloqni aniqlash")
-    btn2 = types.KeyboardButton("➕ Yangi quloq qo'shish")
-    markup.add(btn1, btn2)
     bot.reply_to(
         message,
         "Xush kelibsiz! Quloq biometrik identifikatsiya botiga xush kelibsiz.",
-        reply_markup=markup,
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+@bot.message_handler(func=lambda message: message.text == "❌ Bekor qilish")
+def cancel_action(message):
+    user_states[message.chat.id] = None
+    bot.reply_to(
+        message,
+        "Jarayon bekor qilindi.",
+        reply_markup=main_menu_keyboard(),
     )
 
 
 @bot.message_handler(func=lambda message: message.text == "🔍 Quloqni aniqlash")
 def start_recognition(message):
     user_states[message.chat.id] = "recognition"
-    bot.reply_to(message, "Iltimos, aniqlash uchun quloq rasmini yuboring.")
+    bot.reply_to(
+        message,
+        "Iltimos, aniqlash uchun quloq rasmini yuboring.",
+        reply_markup=cancel_keyboard(),
+    )
 
 
 @bot.message_handler(func=lambda message: message.text == "➕ Yangi quloq qo'shish")
 def start_addition(message):
     user_states[message.chat.id] = "addition_name"
-    bot.reply_to(message, "Yangi shaxsning ismini kiriting:")
+    bot.reply_to(
+        message,
+        "Yangi shaxsning ismini kiriting (masalan: Niyetbay):",
+        reply_markup=cancel_keyboard(),
+    )
 
 
 @bot.message_handler(
@@ -260,8 +312,18 @@ def get_person_name(message):
     if not person_name:
         bot.reply_to(message, "Iltimos, bo'sh bo'lmagan ism kiriting.")
         return
-    user_states[message.chat.id] = {"state": "addition_photo", "name": person_name}
-    bot.reply_to(message, f"Rahmat. Endi '{person_name}' uchun quloq rasmini yuboring.")
+
+    user_states[message.chat.id] = {
+        "state": "addition_photo",
+        "name": person_name,
+        "step": 0,
+    }
+    ask_next_angle(
+        message.chat.id,
+        person_name,
+        0,
+        prefix_text=f"Rahmat! '{person_name}' uchun {TOTAL_ANGLES} ta rakursda rasm olamiz.\n\n",
+    )
 
 
 @bot.message_handler(content_types=["photo"])
@@ -270,7 +332,11 @@ def handle_photo(message):
     state = user_states.get(chat_id)
 
     if not state:
-        bot.reply_to(message, "Iltimos, avval tugmalardan birini tanlang.")
+        bot.reply_to(
+            message,
+            "Iltimos, avval tugmalardan birini tanlang.",
+            reply_markup=main_menu_keyboard(),
+        )
         return
 
     file_info = bot.get_file(message.photo[-1].file_id)
@@ -307,41 +373,60 @@ def handle_photo(message):
             f"📊 Aniqlanish darajasi: **{top_conf:.2f}%**\n\n"
             f"Boshqa yaqin variantlar:\n{others_text}",
             parse_mode="Markdown",
+            reply_markup=main_menu_keyboard(),
         )
         user_states[chat_id] = None
 
     elif isinstance(state, dict) and state.get("state") == "addition_photo":
         person_name = state.get("name")
+        step = state.get("step", 0)
+        angle_slug, _ = ANGLES[step]
+
         person_dir = os.path.join(DATA_DIR, person_name)
         os.makedirs(person_dir, exist_ok=True)
 
-        img_name = f"{person_name}_photo_{len(os.listdir(person_dir)) + 1}.jpg"
-        local_img_path = os.path.join(person_dir, img_name)
+        desired_filename = f"{angle_slug}.jpg"
+        local_img_path = os.path.join(person_dir, desired_filename)
 
         with open(local_img_path, "wb") as f:
             f.write(downloaded_file)
 
-        bot.reply_to(message, "Rasm saqlandi. Google Drive bilan sinxronlanmoqda...")
-        ok, err_msg = upload_file_to_drive(
+        ok, info_msg = upload_file_to_drive(
             local_img_path,
-            img_name,
+            desired_filename,
             subfolder_name=person_name,
             parent_root_id=ARCHIVE_FOLDER_ID,
             mimetype="image/jpeg",
         )
 
-        if ok:
+        if not ok:
             bot.reply_to(
                 message,
-                f"✅ '{person_name}' uchun yangi quloq rasmi saqlandi va archive (1) -> '{person_name}' papkasiga yuklandi!\n"
-                f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
+                f"❌ Google Drive'ga yuklashda xatolik yuz berdi ({step + 1}/{TOTAL_ANGLES}-rasm):\n{info_msg}\n\n"
+                f"Shu rakursdagi rasmni qayta yuboring yoki '❌ Bekor qilish' tugmasini bosing.",
+                reply_markup=cancel_keyboard(),
+            )
+            return
+
+        next_step = step + 1
+        if next_step < TOTAL_ANGLES:
+            state["step"] = next_step
+            user_states[chat_id] = state
+            ask_next_angle(
+                chat_id,
+                person_name,
+                next_step,
+                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-rasm (`{info_msg}`) yuklandi.\n\n",
             )
         else:
+            user_states[chat_id] = None
             bot.reply_to(
                 message,
-                f"❌ Google Drive'ga yuklashda xatolik yuz berdi:\n{err_msg}",
+                f"🎉 '{person_name}' uchun barcha **{TOTAL_ANGLES} ta rakursdagi rasm** bitta papkaga (`archive (1) -> '{person_name}'`) yuklandi!\n\n"
+                f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
+                parse_mode="Markdown",
+                reply_markup=main_menu_keyboard(),
             )
-        user_states[chat_id] = None
 
 
 if __name__ == "__main__":
