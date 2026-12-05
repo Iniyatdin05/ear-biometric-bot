@@ -36,28 +36,28 @@ ENCODER_PATH = os.path.join(DATA_DIR, "label_encoder.pkl")
 META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
 
 ANGLES = [
-    ("full_face", "To'liq yuz (old tomondan) rasm (full_face)"),
-    ("left_close", "Chap quloq yaqin plan rasm (left_close)"),
-    ("left_medium", "Chap quloq o'rta plan rasm (left_medium)"),
-    ("left_wide", "Chap quloq keng plan rasm (left_wide)"),
-    ("right_close", "O'ng quloq yaqin plan rasm (right_close)"),
-    ("right_medium", "O'ng quloq o'rta plan rasm (right_medium)"),
-    ("right_wide", "O'ng quloq keng plan rasm (right_wide)"),
+    ("full_face", "Tolıq beti (aldı tárepten) súwret (full_face)"),
+    ("left_close", "Shep qulaq jaqın plan súwret (left_close)"),
+    ("left_medium", "Shep qulaq orta plan súwret (left_medium)"),
+    ("left_wide", "Shep qulaq keń(tolıq) plan súwret (left_wide)"),
+    ("right_close", "Oń qulaq jaqın plan súwret (right_close)"),
+    ("right_medium", "Oń qulaq orta plan súwret (right_medium)"),
+    ("right_wide", "Oń qulaq keń(tolıq) plan súwret (right_wide)"),
 ]
 TOTAL_ANGLES = len(ANGLES)
 
 
 def main_menu_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    btn1 = types.KeyboardButton("🔍 Quloqni aniqlash")
-    btn2 = types.KeyboardButton("➕ Yangi quloq qo'shish")
+    btn1 = types.KeyboardButton("🔍 Qulaqtı anıqlaw")
+    btn2 = types.KeyboardButton("➕ Jańa qulaq qosıw")
     markup.add(btn1, btn2)
     return markup
 
 
 def cancel_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
-    markup.add(types.KeyboardButton("❌ Bekor qilish"))
+    markup.add(types.KeyboardButton("❌ Biykar qılıw"))
     return markup
 
 
@@ -210,15 +210,15 @@ def upload_file_to_drive(
             supportsAllDrives=True,
         ).execute()
 
-        print(f"{final_name} -> '{subfolder_name or root_id}' papkasiga yuklandi.")
+        print(f"{final_name} -> '{subfolder_name or root_id}' papkasına júklendi.")
         return True, final_name
     except Exception as e:
         err_text = str(e)
-        print(f"Drive'ga yuklashda xatolik ({filename}): {err_text}")
+        print(f"Drive'ga júklewde qátelik ({filename}): {err_text}")
         return False, err_text
 
 
-print("Google Drive'dan fayllar tekshirilmoqda va yuklanmoqda...")
+print("Google Drive'dan fayllar tekserilip atır hám júklenip atır...")
 download_file_from_drive("ear_biometric_model.h5", MODEL_PATH)
 download_file_from_drive("label_encoder.pkl", ENCODER_PATH)
 download_file_from_drive("Meta (1).xlsx", META_PATH)
@@ -236,7 +236,7 @@ def load_resources():
         label_encoder = joblib.load(ENCODER_PATH)
         if hasattr(label_encoder, "classes_"):
             print(
-                f"Yuklangan sinflar ({len(label_encoder.classes_)} ta): {list(label_encoder.classes_)}"
+                f"Júklengen klaslar ({len(label_encoder.classes_)} ta): {list(label_encoder.classes_)}"
             )
 
 
@@ -258,8 +258,8 @@ def ask_next_angle(chat_id, person_name, step_index, prefix_text=""):
     _, angle_desc = ANGLES[step_index]
     text = (
         f"{prefix_text}"
-        f"📸 {step_index + 1}/{TOTAL_ANGLES}-rasm ('{person_name}'):\n"
-        f"Iltimos, {angle_desc}ni yuboring."
+        f"📸 {step_index + 1}/{TOTAL_ANGLES}-súwret ('{person_name}'):\n"
+        f"Ótinish, {angle_desc}ni jiberiń."
     )
     bot.send_message(chat_id, text, reply_markup=cancel_keyboard())
 
@@ -269,17 +269,17 @@ def send_welcome(message):
     user_states[message.chat.id] = None
     bot.reply_to(
         message,
-        "Xush kelibsiz! Quloq biometrik identifikatsiya botiga xush kelibsiz.",
+        "Qulaq biometrik identifikatsiya botına xosh kelipsiz.",
         reply_markup=main_menu_keyboard(),
     )
 
 
-@bot.message_handler(func=lambda message: message.text == "❌ Bekor qilish")
+@bot.message_handler(func=lambda message: message.text == "❌Biykar etiw")
 def cancel_action(message):
     user_states[message.chat.id] = None
     bot.reply_to(
         message,
-        "Jarayon bekor qilindi.",
+        "Proscess biykar etildi.",
         reply_markup=main_menu_keyboard(),
     )
 
@@ -289,7 +289,7 @@ def start_recognition(message):
     user_states[message.chat.id] = "recognition"
     bot.reply_to(
         message,
-        "Iltimos, aniqlash uchun quloq rasmini yuboring.",
+        "Anıqlaw ushın qulaq súwretin jiberiń.",
         reply_markup=cancel_keyboard(),
     )
 
@@ -299,7 +299,7 @@ def start_addition(message):
     user_states[message.chat.id] = "addition_name"
     bot.reply_to(
         message,
-        "Yangi shaxsning ismini kiriting (masalan: Niyetbay):",
+        "Jańa shaxstıń atn kiritiń (mısalı: Iniyatdin):",
         reply_markup=cancel_keyboard(),
     )
 
@@ -310,7 +310,7 @@ def start_addition(message):
 def get_person_name(message):
     person_name = message.text.strip()
     if not person_name:
-        bot.reply_to(message, "Iltimos, bo'sh bo'lmagan ism kiriting.")
+        bot.reply_to(message, "Bos bolmaǵan at kiritiń.")
         return
 
     user_states[message.chat.id] = {
@@ -322,7 +322,7 @@ def get_person_name(message):
         message.chat.id,
         person_name,
         0,
-        prefix_text=f"Rahmat! '{person_name}' uchun {TOTAL_ANGLES} ta rakursda rasm olamiz.\n\n",
+        prefix_text=f"Raxmet ajaǵa! '{person_name}' ushın {TOTAL_ANGLES} dana rakursda súwret alamız.\n\n",
     )
 
 
@@ -334,7 +334,7 @@ def handle_photo(message):
     if not state:
         bot.reply_to(
             message,
-            "Iltimos, avval tugmalardan birini tanlang.",
+            "Aldın  túymelerden birin tanlań.",
             reply_markup=main_menu_keyboard(),
         )
         return
@@ -369,9 +369,9 @@ def handle_photo(message):
         others_text = "\n".join(other_lines)
         bot.reply_to(
             message,
-            f"👤 Eng yaqin moslik: {top_name}\n"
-            f"📊 Aniqlanish darajasi: {top_conf:.2f}%\n\n"
-            f"Boshqa yaqin variantlar:\n{others_text}",
+            f"👤 Eń jaqın maslıq: {top_name}\n"
+            f"📊 Anıqlanıw dárejesi: {top_conf:.2f}%\n\n"
+            f"Basqa jaqın variantlar:\n{others_text}",
             reply_markup=main_menu_keyboard(),
         )
         user_states[chat_id] = None
