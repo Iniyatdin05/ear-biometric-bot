@@ -258,10 +258,10 @@ def ask_next_angle(chat_id, person_name, step_index, prefix_text=""):
     _, angle_desc = ANGLES[step_index]
     text = (
         f"{prefix_text}"
-        f"📸 **{step_index + 1}/{TOTAL_ANGLES}-rasm** ('{person_name}'):\n"
-        f"Iltimos, **{angle_desc}**ni yuboring."
+        f"📸 {step_index + 1}/{TOTAL_ANGLES}-rasm ('{person_name}'):\n"
+        f"Iltimos, {angle_desc}ni yuboring."
     )
-    bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=cancel_keyboard())
+    bot.send_message(chat_id, text, reply_markup=cancel_keyboard())
 
 
 @bot.message_handler(commands=["start"])
@@ -369,10 +369,9 @@ def handle_photo(message):
         others_text = "\n".join(other_lines)
         bot.reply_to(
             message,
-            f"👤 Eng yaqin moslik: **{top_name}**\n"
-            f"📊 Aniqlanish darajasi: **{top_conf:.2f}%**\n\n"
+            f"👤 Eng yaqin moslik: {top_name}\n"
+            f"📊 Aniqlanish darajasi: {top_conf:.2f}%\n\n"
             f"Boshqa yaqin variantlar:\n{others_text}",
-            parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
         user_states[chat_id] = None
@@ -416,15 +415,14 @@ def handle_photo(message):
                 chat_id,
                 person_name,
                 next_step,
-                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-rasm (`{info_msg}`) yuklandi.\n\n",
+                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-rasm ({info_msg}) yuklandi.\n\n",
             )
         else:
             user_states[chat_id] = None
             bot.reply_to(
                 message,
-                f"🎉 '{person_name}' uchun barcha **{TOTAL_ANGLES} ta rakursdagi rasm** bitta papkaga (`archive (1) -> '{person_name}'`) yuklandi!\n\n"
+                f"🎉 '{person_name}' uchun barcha {TOTAL_ANGLES} ta rakursdagi rasm bitta papkaga (archive (1) -> '{person_name}') yuklandi!\n\n"
                 f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
-                parse_mode="Markdown",
                 reply_markup=main_menu_keyboard(),
             )
 
