@@ -4,9 +4,8 @@ import os
 import cv2
 import joblib
 import numpy as np
-import pandas as pd
 import telebot
-from google.oauth2.service_account import Credentials
+from google.oauth2.credentials import Credentials as OAuthCredentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from telebot import types
@@ -14,8 +13,20 @@ import tensorflow as tf
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID")
-ARCHIVE_FOLDER_ID = os.environ.get("ARCHIVE_FOLDER_ID") or "1TSqW_yZGVgwLtDhh6Olj5-dQwiuwaZZU"
-GOOGLE_CREDENTIALS_JSON = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+ARCHIVE_FOLDER_ID = (
+    os.environ.get("ARCHIVE_FOLDER_ID") or "1TSqW_yZGVgwLtDhh6Olj5-dQwiuwaZZU"
+)
+
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get(
+    "GOOGLE_OAUTH_CLIENT_SECRET", ""
+).strip()
+GOOGLE_OAUTH_REFRESH_TOKEN = os.environ.get(
+    "GOOGLE_OAUTH_REFRESH_TOKEN", ""
+).strip()
+
+if not BOT_TOKEN:
+    raise ValueError("BOT_TOKEN muhit o'zgaruvchisi topilmadi!")
 
 bot = telebot.TeleBot(BOT_TOKEN)
 DATA_DIR = "data"
@@ -27,14 +38,27 @@ META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
 
 
 def get_drive_service():
-    if not GOOGLE_CREDENTIALS_JSON:
-        print("GOOGLE_CREDENTIALS_JSON o'rnatilmagan!")
-        return None
-    creds_dict = json.loads(GOOGLE_CREDENTIALS_JSON)
-    creds = Credentials.from_service_account_info(
-        creds_dict, scopes=["https://www.googleapis.com/auth/drive"]
+    """OAuth 2.0 refresh_token orqali shaxsiy Google Drive xizmatini qaytaradi."""
+    if (
+        GOOGLE_OAUTH_CLIENT_ID
+        and GOOGLE_OAUTH_CLIENT_SECRET
+        and GOOGLE_OAUTH_REFRESH_TOKEN
+    ):
+        creds = OAuthCredentials(
+            token=None,
+            refresh_token=GOOGLE_OAUTH_REFRESH_TOKEN,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=GOOGLE_OAUTH_CLIENT_ID,
+            client_secret=GOOGLE_OAUTH_CLIENT_SECRET,
+            scopes=["https://www.googleapis.com/auth/drive"],
+        )
+        return build("drive", "v3", credentials=creds)
+
+    print(
+        "OAuth o'zgaruvchilari (GOOGLE_OAUTH_CLIENT_ID, "
+        "GOOGLE_OAUTH_CLIENT_SECRET, GOOGLE_OAUTH_REFRESH_TOKEN) o'rnatilmagan!"
     )
-    return build("drive", "v3", credentials=creds)
+    return None
 
 
 def download_file_from_drive(filename, target_path):
@@ -44,7 +68,16 @@ def download_file_from_drive(filename, target_path):
             return False
 
         query = f"'{DRIVE_FOLDER_ID}' in parents and name='{filename}' and trashed=false"
-        results = service.files().list(q=query, fields="files(id, name)").execute()
+        results = (
+            service.files()
+            .list(
+                q=query,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
         files = results.get("files", [])
 
         if not files:
@@ -66,11 +99,21 @@ def download_file_from_drive(filename, target_path):
 
 
 def get_or_create_drive_folder(service, folder_name, parent_id):
+    safe_name = folder_name.replace("'", "\\'")
     query = (
-        f"'{parent_id}' in parents and name='{folder_name}' "
+        f"'{parent_id}' in parents and name='{safe_name}' "
         f"and mimeType='application/vnd.google-apps.folder' and trashed=false"
     )
-    results = service.files().list(q=query, fields="files(id, name)").execute()
+    results = (
+        service.files()
+        .list(
+            q=query,
+            fields="files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute()
+    )
     folders = results.get("files", [])
     if folders:
         return folders[0]["id"]
@@ -80,40 +123,71 @@ def get_or_create_drive_folder(service, folder_name, parent_id):
         "mimeType": "application/vnd.google-apps.folder",
         "parents": [parent_id],
     }
-    folder = service.files().create(body=file_metadata, fields="id").execute()
+    folder = (
+        service.files()
+        .create(body=file_metadata, fields="id", supportsAllDrives=True)
+        .execute()
+    )
     return folder["id"]
 
 
-def upload_file_to_drive(file_path, filename, subfolder_name=None, parent_root_id=None):
+def upload_file_to_drive(
+    file_path, filename, subfolder_name=None, parent_root_id=None, mimetype="image/jpeg"
+):
     try:
         service = get_drive_service()
         root_id = parent_root_id or DRIVE_FOLDER_ID
-        if not service or not root_id:
-            return False
+        if not service:
+            return (
+                False,
+                "OAuth o'zgaruvchilari topilmadi yoki Google Drive ulanmadi.",
+            )
+        if not root_id:
+            return False, "Papka ID (root_id) ko'rsatilmagan."
+        if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+            return False, "Lokal rasm fayli bo'sh yoki mavjud emas."
 
         parent_id = root_id
         if subfolder_name:
             parent_id = get_or_create_drive_folder(service, subfolder_name, root_id)
 
-        query = f"'{parent_id}' in parents and name='{filename}' and trashed=false"
-        results = service.files().list(q=query, fields="files(id, name)").execute()
+        safe_name = filename.replace("'", "\\'")
+        query = f"'{parent_id}' in parents and name='{safe_name}' and trashed=false"
+        results = (
+            service.files()
+            .list(
+                q=query,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
         files = results.get("files", [])
 
-        media = MediaFileUpload(file_path, resumable=True)
+        media = MediaFileUpload(file_path, mimetype=mimetype, resumable=True)
         if files:
             file_id = files[0]["id"]
-            service.files().update(fileId=file_id, media_body=media).execute()
+            service.files().update(
+                fileId=file_id,
+                media_body=media,
+                supportsAllDrives=True,
+            ).execute()
         else:
             file_metadata = {"name": filename, "parents": [parent_id]}
             service.files().create(
-                body=file_metadata, media_body=media, fields="id"
+                body=file_metadata,
+                media_body=media,
+                fields="id",
+                supportsAllDrives=True,
             ).execute()
 
-        print(f"{filename} Google Drive'ga muvaffaqiyatli yuklandi.")
-        return True
+        print(f"{filename} -> '{subfolder_name or root_id}' papkasiga yuklandi.")
+        return True, None
     except Exception as e:
-        print(f"Drive'ga yuklashda xatolik ({filename}): {e}")
-        return False
+        err_text = str(e)
+        print(f"Drive'ga yuklashda xatolik ({filename}): {err_text}")
+        return False, err_text
 
 
 print("Google Drive'dan fayllar tekshirilmoqda va yuklanmoqda...")
@@ -248,19 +322,28 @@ def handle_photo(message):
             f.write(downloaded_file)
 
         bot.reply_to(message, "Rasm saqlandi. Google Drive bilan sinxronlanmoqda...")
-        upload_file_to_drive(
+        ok, err_msg = upload_file_to_drive(
             local_img_path,
             img_name,
             subfolder_name=person_name,
             parent_root_id=ARCHIVE_FOLDER_ID,
+            mimetype="image/jpeg",
         )
-        bot.reply_to(
-            message,
-            f"✅ '{person_name}' uchun yangi quloq rasmi saqlandi va archive (1) papkasiga yuklandi!\n"
-            f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
-        )
+
+        if ok:
+            bot.reply_to(
+                message,
+                f"✅ '{person_name}' uchun yangi quloq rasmi saqlandi va archive (1) -> '{person_name}' papkasiga yuklandi!\n"
+                f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
+            )
+        else:
+            bot.reply_to(
+                message,
+                f"❌ Google Drive'ga yuklashda xatolik yuz berdi:\n{err_msg}",
+            )
         user_states[chat_id] = None
 
 
-print("Bot ishga tushdi...")
-bot.polling(none_stop=True)
+if __name__ == "__main__":
+    print("Bot ishga tushdi...")
+    bot.polling(none_stop=True)
