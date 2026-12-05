@@ -35,29 +35,33 @@ MODEL_PATH = os.path.join(DATA_DIR, "ear_biometric_model.h5")
 ENCODER_PATH = os.path.join(DATA_DIR, "label_encoder.pkl")
 META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
 
+BTN_RECOGNIZE = "🔍 Qulaqtı anıqlaw"
+BTN_ADD = "➕ Jańa qulaq qosıw"
+BTN_CANCEL = "❌ Biykar qılıw"
+
 ANGLES = [
     ("full_face", "Tolıq beti (aldı tárepten) súwret (full_face)"),
     ("left_close", "Shep qulaq jaqın plan súwret (left_close)"),
     ("left_medium", "Shep qulaq orta plan súwret (left_medium)"),
-    ("left_wide", "Shep qulaq keń(tolıq) plan súwret (left_wide)"),
+    ("left_wide", "Shep qulaq keń (tolıq) plan súwret (left_wide)"),
     ("right_close", "Oń qulaq jaqın plan súwret (right_close)"),
     ("right_medium", "Oń qulaq orta plan súwret (right_medium)"),
-    ("right_wide", "Oń qulaq keń(tolıq) plan súwret (right_wide)"),
+    ("right_wide", "Oń qulaq keń (tolıq) plan súwret (right_wide)"),
 ]
 TOTAL_ANGLES = len(ANGLES)
 
 
 def main_menu_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    btn1 = types.KeyboardButton("🔍 Qulaqtı anıqlaw")
-    btn2 = types.KeyboardButton("➕ Jańa qulaq qosıw")
+    btn1 = types.KeyboardButton(BTN_RECOGNIZE)
+    btn2 = types.KeyboardButton(BTN_ADD)
     markup.add(btn1, btn2)
     return markup
 
 
 def cancel_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
-    markup.add(types.KeyboardButton("❌ Biykar qılıw"))
+    markup.add(types.KeyboardButton(BTN_CANCEL))
     return markup
 
 
@@ -189,12 +193,12 @@ def upload_file_to_drive(
         if not service:
             return (
                 False,
-                "OAuth o'zgaruvchilari topilmadi yoki Google Drive ulanmadi.",
+                "OAuth ózgarıwshıları tabılmadı yamasa Google Drive jalǵanbadı.",
             )
         if not root_id:
-            return False, "Papka ID (root_id) ko'rsatilmagan."
+            return False, "Papka ID (root_id) kórsetilmegen."
         if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
-            return False, "Lokal rasm fayli bo'sh yoki mavjud emas."
+            return False, "Lokal súwret faylı bos yamasa joq."
 
         parent_id = root_id
         if subfolder_name:
@@ -274,17 +278,17 @@ def send_welcome(message):
     )
 
 
-@bot.message_handler(func=lambda message: message.text == "❌Biykar etiw")
+@bot.message_handler(func=lambda message: message.text == BTN_CANCEL)
 def cancel_action(message):
     user_states[message.chat.id] = None
     bot.reply_to(
         message,
-        "Proscess biykar etildi.",
+        "Process biykar etildi.",
         reply_markup=main_menu_keyboard(),
     )
 
 
-@bot.message_handler(func=lambda message: message.text == "🔍 Quloqni aniqlash")
+@bot.message_handler(func=lambda message: message.text == BTN_RECOGNIZE)
 def start_recognition(message):
     user_states[message.chat.id] = "recognition"
     bot.reply_to(
@@ -294,12 +298,12 @@ def start_recognition(message):
     )
 
 
-@bot.message_handler(func=lambda message: message.text == "➕ Yangi quloq qo'shish")
+@bot.message_handler(func=lambda message: message.text == BTN_ADD)
 def start_addition(message):
     user_states[message.chat.id] = "addition_name"
     bot.reply_to(
         message,
-        "Jańa shaxstıń atn kiritiń (mısalı: Iniyatdin):",
+        "Jańa shaxstıń atın kiritiń (mısalı: Iniyatdin):",
         reply_markup=cancel_keyboard(),
     )
 
@@ -322,7 +326,7 @@ def get_person_name(message):
         message.chat.id,
         person_name,
         0,
-        prefix_text=f"Raxmet ajaǵa! '{person_name}' ushın {TOTAL_ANGLES} dana rakursda súwret alamız.\n\n",
+        prefix_text=f"Raxmet aǵa! '{person_name}' ushın {TOTAL_ANGLES} dana rakursda súwret alamız.\n\n",
     )
 
 
@@ -334,7 +338,7 @@ def handle_photo(message):
     if not state:
         bot.reply_to(
             message,
-            "Aldın  túymelerden birin tanlań.",
+            "Aldın túymelerden birin tanlań.",
             reply_markup=main_menu_keyboard(),
         )
         return
@@ -344,13 +348,17 @@ def handle_photo(message):
 
     if state == "recognition":
         if model is None or label_encoder is None:
-            bot.reply_to(message, "Model yoki encoder hali yuklanmagan.")
+            bot.reply_to(
+                message,
+                "Model yamasa encoder ele júklenbegen.",
+                reply_markup=main_menu_keyboard(),
+            )
             return
 
         img = preprocess_image(downloaded_file)
         if img is None:
             bot.reply_to(
-                message, "Rasmni o'qib bo'lmadi. Iltimos, boshqa rasm yuboring."
+                message, "Súwretti oqıp bolmadı. Ótinish, basqa súwret jiberiń."
             )
             return
 
@@ -401,8 +409,8 @@ def handle_photo(message):
         if not ok:
             bot.reply_to(
                 message,
-                f"❌ Google Drive'ga yuklashda xatolik yuz berdi ({step + 1}/{TOTAL_ANGLES}-rasm):\n{info_msg}\n\n"
-                f"Shu rakursdagi rasmni qayta yuboring yoki '❌ Bekor qilish' tugmasini bosing.",
+                f"❌ Google Drive'ga júklewde qátelik júz berdi ({step + 1}/{TOTAL_ANGLES}-súwret):\n{info_msg}\n\n"
+                f"Sol rakursdagı súwretti qaytadan jiberiń yamasa '{BTN_CANCEL}' túymesin basıń.",
                 reply_markup=cancel_keyboard(),
             )
             return
@@ -415,18 +423,18 @@ def handle_photo(message):
                 chat_id,
                 person_name,
                 next_step,
-                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-rasm ({info_msg}) yuklandi.\n\n",
+                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-súwret ({info_msg}) júklendi.\n\n",
             )
         else:
             user_states[chat_id] = None
             bot.reply_to(
                 message,
-                f"🎉 '{person_name}' uchun barcha {TOTAL_ANGLES} ta rakursdagi rasm bitta papkaga (archive (1) -> '{person_name}') yuklandi!\n\n"
-                f"Endi Google Colab'da o'qitish kodini ishga tushiring va Railway'da botni Restart qiling.",
+                f"🎉 '{person_name}' ushın barlıq {TOTAL_ANGLES} rakursdagı súwret bir papkaǵa (archive (1) -> '{person_name}') júklendi!\n\n"
+                f"Endi Google Colab'da oqıtıw kodın iske túsiriń hám Railway'da bottı Restart etiń.",
                 reply_markup=main_menu_keyboard(),
             )
 
 
 if __name__ == "__main__":
-    print("Bot ishga tushdi...")
+    print("Bot iske tústi...")
     bot.polling(none_stop=True)
