@@ -1,5 +1,7 @@
 import io
 import os
+import shutil
+import threading
 import cv2
 import joblib
 import numpy as np
@@ -7,8 +9,14 @@ import telebot
 from google.oauth2.credentials import Credentials as OAuthCredentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
 from telebot import types
 import tensorflow as tf
+from tensorflow.keras.applications import MobileNetV2
+from tensorflow.keras.layers import Dense, Dropout, GlobalAveragePooling2D
+from tensorflow.keras.models import Model
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 DRIVE_FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID")
@@ -29,14 +37,20 @@ if not BOT_TOKEN:
 
 bot = telebot.TeleBot(BOT_TOKEN)
 DATA_DIR = "data"
+TRAIN_TEMP_DIR = "train_archive_temp"
 os.makedirs(DATA_DIR, exist_ok=True)
 
 MODEL_PATH = os.path.join(DATA_DIR, "ear_biometric_model.h5")
 ENCODER_PATH = os.path.join(DATA_DIR, "label_encoder.pkl")
 META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
 
+IMG_SIZE = (128, 128)
+EPOCHS = 35
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+
 BTN_RECOGNIZE = "🔍 Qulaqtı anıqlaw"
 BTN_ADD = "➕ Jańa qulaq qosıw"
+BTN_RETRAIN = "🔄 Modeldi qayta oqitiw"
 BTN_CANCEL = "❌ Biykar qılıw"
 
 ANGLES = [
@@ -55,7 +69,8 @@ def main_menu_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
     btn1 = types.KeyboardButton(BTN_RECOGNIZE)
     btn2 = types.KeyboardButton(BTN_ADD)
-    markup.add(btn1, btn2)
+    btn3 = types.KeyboardButton(BTN_RETRAIN)
+    markup.add(btn1, btn2, btn3)
     return markup
 
 
@@ -89,6 +104,16 @@ def get_drive_service():
     return None
 
 
+def download_file_by_id(service, file_id, target_path):
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    request = service.files().get_media(fileId=file_id)
+    with io.FileIO(target_path, "wb") as fh:
+        downloader = MediaIoBaseDownload(fh, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+
 def download_file_from_drive(filename, target_path):
     try:
         service = get_drive_service()
@@ -112,13 +137,7 @@ def download_file_from_drive(filename, target_path):
             print(f"{filename} fayli Google Drive'da topilmadi.")
             return False
 
-        file_id = files[0]["id"]
-        request = service.files().get_media(fileId=file_id)
-        with io.FileIO(target_path, "wb") as fh:
-            downloader = MediaIoBaseDownload(fh, request)
-            done = False
-            while not done:
-                _, done = downloader.next_chunk()
+        download_file_by_id(service, files[0]["id"], target_path)
         print(f"{filename} Google Drive'dan muvaffaqiyatli yuklab olindi.")
         return True
     except Exception as e:
@@ -185,7 +204,12 @@ def resolve_unique_drive_filename(service, parent_id, desired_filename):
 
 
 def upload_file_to_drive(
-    file_path, filename, subfolder_name=None, parent_root_id=None, mimetype="image/jpeg"
+    file_path,
+    filename,
+    subfolder_name=None,
+    parent_root_id=None,
+    mimetype="image/jpeg",
+    overwrite_existing=False,
 ):
     try:
         service = get_drive_service()
@@ -204,8 +228,31 @@ def upload_file_to_drive(
         if subfolder_name:
             parent_id = get_or_create_drive_folder(service, subfolder_name, root_id)
 
-        final_name = resolve_unique_drive_filename(service, parent_id, filename)
         media = MediaFileUpload(file_path, mimetype=mimetype, resumable=True)
+        if overwrite_existing:
+            safe_name = filename.replace("'", "\\'")
+            query = f"'{parent_id}' in parents and name='{safe_name}' and trashed=false"
+            results = (
+                service.files()
+                .list(
+                    q=query,
+                    fields="files(id, name)",
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+            existing_files = results.get("files", [])
+            if existing_files:
+                service.files().update(
+                    fileId=existing_files[0]["id"],
+                    media_body=media,
+                    supportsAllDrives=True,
+                ).execute()
+                print(f"{filename} -> '{subfolder_name or root_id}' papkasına jańalandı.")
+                return True, filename
+
+        final_name = resolve_unique_drive_filename(service, parent_id, filename)
         file_metadata = {"name": final_name, "parents": [parent_id]}
         service.files().create(
             body=file_metadata,
@@ -222,6 +269,59 @@ def upload_file_to_drive(
         return False, err_text
 
 
+def download_archive_from_drive(service, folder_id, local_dir):
+    """archive (1) ichidagi barcha shaxsiy papkalar va rasmlarni lokal papkaga yuklaydi."""
+    if os.path.exists(local_dir):
+        shutil.rmtree(local_dir)
+    os.makedirs(local_dir, exist_ok=True)
+
+    query = (
+        f"'{folder_id}' in parents and mimeType='application/vnd.google-apps.folder' "
+        f"and trashed=false"
+    )
+    folders = (
+        service.files()
+        .list(
+            q=query,
+            fields="files(id, name)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+        )
+        .execute()
+        .get("files", [])
+    )
+
+    for folder in folders:
+        person_name = folder["name"]
+        person_folder_id = folder["id"]
+        local_person_dir = os.path.join(local_dir, person_name)
+        os.makedirs(local_person_dir, exist_ok=True)
+
+        file_query = (
+            f"'{person_folder_id}' in parents and mimeType!='application/vnd.google-apps.folder' "
+            f"and trashed=false"
+        )
+        files = (
+            service.files()
+            .list(
+                q=file_query,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+            .get("files", [])
+        )
+
+        for f_item in files:
+            fname = f_item["name"]
+            if fname.lower().endswith(IMAGE_EXTENSIONS):
+                target_file = os.path.join(local_person_dir, fname)
+                download_file_by_id(service, f_item["id"], target_file)
+
+    return local_dir
+
+
 print("Google Drive'dan fayllar tekserilip atır hám júklenip atır...")
 download_file_from_drive("ear_biometric_model.h5", MODEL_PATH)
 download_file_from_drive("label_encoder.pkl", ENCODER_PATH)
@@ -230,6 +330,8 @@ download_file_from_drive("Meta (1).xlsx", META_PATH)
 model = None
 label_encoder = None
 user_states = {}
+training_lock = threading.Lock()
+is_training = False
 
 
 def load_resources():
@@ -253,9 +355,147 @@ def preprocess_image(img_bytes):
     if img is None:
         return None
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    img = cv2.resize(img, (128, 128))
+    img = cv2.resize(img, IMG_SIZE)
     img = img.astype("float32") / 255.0
     return np.expand_dims(img, axis=0)
+
+
+def train_model_from_archive():
+    """archive (1) rasmlari asosida MobileNetV2 modelini qayta o'qitadi va Drive'ga yuklaydi."""
+    global is_training
+    try:
+        service = get_drive_service()
+        if not service:
+            return False, "Google Drive OAuth jalǵanbadı."
+        if not ARCHIVE_FOLDER_ID:
+            return False, "ARCHIVE_FOLDER_ID kórsetilmegen."
+        if not DRIVE_FOLDER_ID:
+            return False, "DRIVE_FOLDER_ID kórsetilmegen."
+
+        download_archive_from_drive(service, ARCHIVE_FOLDER_ID, TRAIN_TEMP_DIR)
+
+        images = []
+        labels = []
+        for root, _, files in os.walk(TRAIN_TEMP_DIR):
+            for file in files:
+                if file.lower().endswith(IMAGE_EXTENSIONS):
+                    img_path = os.path.join(root, file)
+                    img = cv2.imread(img_path)
+                    if img is not None:
+                        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                        img = cv2.resize(img, IMG_SIZE)
+                        images.append(img)
+                        labels.append(os.path.basename(root))
+
+        if len(images) < 2:
+            return False, "Oqıtıw ushın súwretler jetkiliksiz (keminde 2 súwret kerek)."
+
+        X = np.array(images, dtype="float32") / 255.0
+        y = np.array(labels)
+
+        unique_classes, counts = np.unique(y, return_counts=True)
+        if len(unique_classes) < 2:
+            return False, "Oqıtıw ushın keminde 2 túrli adam (papka) kerek."
+
+        le = LabelEncoder()
+        y_encoded = le.fit_transform(y)
+        y_categorical = tf.keras.utils.to_categorical(y_encoded)
+        joblib.dump(le, ENCODER_PATH)
+
+        can_stratify = np.min(counts) >= 2 and len(X) >= len(unique_classes) * 2
+        if len(X) >= len(unique_classes) + 2:
+            X_train, X_test, y_train, y_test = train_test_split(
+                X,
+                y_categorical,
+                test_size=0.2,
+                random_state=42,
+                stratify=y_encoded if can_stratify else None,
+            )
+            validation_data = (X_test, y_test)
+        else:
+            X_train, y_train = X, y_categorical
+            validation_data = None
+
+        datagen = ImageDataGenerator(
+            rotation_range=15,
+            width_shift_range=0.1,
+            height_shift_range=0.1,
+            shear_range=0.1,
+            zoom_range=0.1,
+            horizontal_flip=True,
+            fill_mode="nearest",
+        )
+
+        base_model = MobileNetV2(
+            weights="imagenet", include_top=False, input_shape=(128, 128, 3)
+        )
+        base_model.trainable = False
+
+        x = base_model.output
+        x = GlobalAveragePooling2D()(x)
+        x = Dense(128, activation="relu")(x)
+        x = Dropout(0.4)(x)
+        predictions = Dense(len(le.classes_), activation="softmax")(x)
+
+        new_model = Model(inputs=base_model.input, outputs=predictions)
+        new_model.compile(
+            optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
+            loss="categorical_crossentropy",
+            metrics=["accuracy"],
+        )
+
+        batch_sz = min(16, max(1, len(X_train)))
+        history = new_model.fit(
+            datagen.flow(X_train, y_train, batch_size=batch_sz),
+            epochs=EPOCHS,
+            validation_data=validation_data,
+            verbose=0,
+        )
+
+        new_model.save(MODEL_PATH)
+
+        ok_model, err_model = upload_file_to_drive(
+            MODEL_PATH,
+            "ear_biometric_model.h5",
+            parent_root_id=DRIVE_FOLDER_ID,
+            mimetype="application/octet-stream",
+            overwrite_existing=True,
+        )
+        if not ok_model:
+            return False, f"Modeldi Drive'ga júklewde qátelik: {err_model}"
+
+        ok_enc, err_enc = upload_file_to_drive(
+            ENCODER_PATH,
+            "label_encoder.pkl",
+            parent_root_id=DRIVE_FOLDER_ID,
+            mimetype="application/octet-stream",
+            overwrite_existing=True,
+        )
+        if not ok_enc:
+            return False, f"Encoderdi Drive'ga júklewde qátelik: {err_enc}"
+
+        load_resources()
+
+        final_acc = history.history.get("accuracy", [0.0])[-1] * 100.0
+        summary = (
+            f"✅ Model tabıslı qayta oqıtıldı hám jańalandı!\n"
+            f"• Súwretler sanı: {len(X)}\n"
+            f"• Klaslar ({len(le.classes_)}): {', '.join(list(le.classes_))}\n"
+            f"• Juwmaqlawshı accuracy: {final_acc:.2f}%"
+        )
+        return True, summary
+    except Exception as e:
+        return False, f"Oqıtıw waqtında qátelik: {e}"
+    finally:
+        if os.path.exists(TRAIN_TEMP_DIR):
+            shutil.rmtree(TRAIN_TEMP_DIR, ignore_errors=True)
+        with training_lock:
+            is_training = False
+
+
+def retrain_worker(chat_id):
+    ok, msg = train_model_from_archive()
+    bot.send_message(chat_id, msg, reply_markup=main_menu_keyboard())
 
 
 def ask_next_angle(chat_id, person_name, step_index, prefix_text=""):
@@ -306,6 +546,31 @@ def start_addition(message):
         "Jańa shaxstıń atın kiritiń (mısalı: Iniyatdin):",
         reply_markup=cancel_keyboard(),
     )
+
+
+@bot.message_handler(func=lambda message: message.text == BTN_RETRAIN)
+def start_retrain(message):
+    global is_training
+    chat_id = message.chat.id
+    user_states[chat_id] = None
+
+    with training_lock:
+        if is_training:
+            bot.reply_to(
+                message,
+                "⏳ Model házir oqıtılıp atır. Pitkenshe kútiń...",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+        is_training = True
+
+    bot.reply_to(
+        message,
+        f"🔄 archive (1) papkasınan súwretler júklenip, model ({EPOCHS} epoch) qayta oqıtılıp atır...\n"
+        f"Bul biraz waqıt alıwı múmkin, ótinish kútiń.",
+        reply_markup=main_menu_keyboard(),
+    )
+    threading.Thread(target=retrain_worker, args=(chat_id,), daemon=True).start()
 
 
 @bot.message_handler(
@@ -430,7 +695,7 @@ def handle_photo(message):
             bot.reply_to(
                 message,
                 f"🎉 '{person_name}' ushın barlıq {TOTAL_ANGLES} rakursdagı súwret bir papkaǵa (archive (1) -> '{person_name}') júklendi!\n\n"
-                f"Endi Google Colab'da oqıtıw kodın iske túsiriń hám Railway'da bottı Restart etiń.",
+                f"Endi '{BTN_RETRAIN}' túymesin basıp modeldi jańalawıńız múmkin.",
                 reply_markup=main_menu_keyboard(),
             )
 
