@@ -47,6 +47,7 @@ META_PATH = os.path.join(DATA_DIR, "Meta (1).xlsx")
 IMG_SIZE = (128, 128)
 EPOCHS = 35
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+FOLDER_MIME = "application/vnd.google-apps.folder"
 
 BTN_RECOGNIZE = "🔍 Qulaqtı anıqlaw"
 BTN_ADD = "➕ Jańa qulaq qosıw"
@@ -110,6 +111,33 @@ def get_drive_service():
     return None
 
 
+def list_all_children(service, folder_id):
+    """Berilgan papkadagi barcha fayl/papkalarni nextPageToken orqali to'liq qaytaradi."""
+    items = []
+    page_token = None
+    query = f"'{folder_id}' in parents and trashed=false"
+
+    while True:
+        resp = (
+            service.files()
+            .list(
+                q=query,
+                fields="nextPageToken, files(id, name, mimeType)",
+                pageSize=200,
+                pageToken=page_token,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        items.extend(resp.get("files", []))
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            break
+
+    return items
+
+
 def download_file_by_id(service, file_id, target_path):
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     request = service.files().get_media(fileId=file_id)
@@ -126,7 +154,8 @@ def download_file_from_drive(filename, target_path):
         if not service or not DRIVE_FOLDER_ID:
             return False
 
-        query = f"'{DRIVE_FOLDER_ID}' in parents and name='{filename}' and trashed=false"
+        safe_name = filename.replace("'", "\\'")
+        query = f"'{DRIVE_FOLDER_ID}' in parents and name='{safe_name}' and trashed=false"
         results = (
             service.files()
             .list(
@@ -155,7 +184,7 @@ def get_or_create_drive_folder(service, folder_name, parent_id):
     safe_name = folder_name.replace("'", "\\'")
     query = (
         f"'{parent_id}' in parents and name='{safe_name}' "
-        f"and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        f"and mimeType='{FOLDER_MIME}' and trashed=false"
     )
     results = (
         service.files()
@@ -173,7 +202,7 @@ def get_or_create_drive_folder(service, folder_name, parent_id):
 
     file_metadata = {
         "name": folder_name,
-        "mimeType": "application/vnd.google-apps.folder",
+        "mimeType": FOLDER_MIME,
         "parents": [parent_id],
     }
     folder = (
@@ -275,56 +304,30 @@ def upload_file_to_drive(
         return False, err_text
 
 
+def _download_folder_recursive(service, folder_id, local_dir):
+    """Papkadagi barcha ichki papka va rasmlarni chuqurlik bo'yicha rekursiv yuklaydi."""
+    os.makedirs(local_dir, exist_ok=True)
+    children = list_all_children(service, folder_id)
+
+    for item in children:
+        name = item["name"]
+        mime = item.get("mimeType", "")
+        item_id = item["id"]
+
+        if mime == FOLDER_MIME:
+            sub_local_dir = os.path.join(local_dir, name)
+            _download_folder_recursive(service, item_id, sub_local_dir)
+        elif name.lower().endswith(IMAGE_EXTENSIONS):
+            target_file = os.path.join(local_dir, name)
+            download_file_by_id(service, item_id, target_file)
+
+
 def download_archive_from_drive(service, folder_id, local_dir):
-    """archive (1) ichidagi barcha shaxsiy papkalar va rasmlarni lokal papkaga yuklaydi."""
+    """archive (1) ichidagi barcha darajadagi papkalar va rasmlarni lokal papkaga yuklaydi."""
     if os.path.exists(local_dir):
         shutil.rmtree(local_dir)
     os.makedirs(local_dir, exist_ok=True)
-
-    query = (
-        f"'{folder_id}' in parents and mimeType='application/vnd.google-apps.folder' "
-        f"and trashed=false"
-    )
-    folders = (
-        service.files()
-        .list(
-            q=query,
-            fields="files(id, name)",
-            supportsAllDrives=True,
-            includeItemsFromAllDrives=True,
-        )
-        .execute()
-        .get("files", [])
-    )
-
-    for folder in folders:
-        person_name = folder["name"]
-        person_folder_id = folder["id"]
-        local_person_dir = os.path.join(local_dir, person_name)
-        os.makedirs(local_person_dir, exist_ok=True)
-
-        file_query = (
-            f"'{person_folder_id}' in parents and mimeType!='application/vnd.google-apps.folder' "
-            f"and trashed=false"
-        )
-        files = (
-            service.files()
-            .list(
-                q=file_query,
-                fields="files(id, name)",
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
-            )
-            .execute()
-            .get("files", [])
-        )
-
-        for f_item in files:
-            fname = f_item["name"]
-            if fname.lower().endswith(IMAGE_EXTENSIONS):
-                target_file = os.path.join(local_person_dir, fname)
-                download_file_by_id(service, f_item["id"], target_file)
-
+    _download_folder_recursive(service, folder_id, local_dir)
     return local_dir
 
 
@@ -367,7 +370,7 @@ def preprocess_image(img_bytes):
 
 
 def train_model_from_archive():
-    """archive (1) rasmlari asosida MobileNetV2 modelini qayta o'qitadi va Drive'ga yuklaydi."""
+    """archive (1) va ichki papkalardagi rasmlar asosida MobileNetV2 modelini qayta o'qitadi."""
     global is_training
     try:
         service = get_drive_service()
@@ -486,7 +489,7 @@ def train_model_from_archive():
         summary = (
             f"✅ Model tabıslı qayta oqıtıldı hám jańalandı!\n"
             f"• Súwretler sanı: {len(X)}\n"
-            f"• Klaslar ({len(le.classes_)}): {', '.join(list(le.classes_))}\n"
+            f"• Klaslar ({len(le.classes_)})\n"
             f"• Juwmaqlawshı accuracy: {final_acc:.2f}%"
         )
         return True, summary
@@ -541,181 +544,3 @@ def start_recognition(message):
         message,
         "Anıqlaw ushın qulaq súwretin jiberiń.",
         reply_markup=cancel_keyboard(),
-    )
-
-
-@bot.message_handler(func=lambda message: message.text == BTN_ADD)
-def start_addition(message):
-    user_states[message.chat.id] = "addition_name"
-    bot.reply_to(
-        message,
-        "Jańa shaxstıń atın kiritiń (mısalı: Iniyatdin):",
-        reply_markup=cancel_keyboard(),
-    )
-
-
-@bot.message_handler(func=lambda message: message.text == BTN_RETRAIN)
-def start_retrain(message):
-    global is_training
-    chat_id = message.chat.id
-    state = user_states.get(chat_id)
-
-    if state != "ready_to_retrain":
-        bot.reply_to(
-            message,
-            "Aldın 7 rakursdagı súwretti tolıq qosıń.",
-            reply_markup=main_menu_keyboard(),
-        )
-        return
-
-    user_states[chat_id] = None
-
-    with training_lock:
-        if is_training:
-            bot.reply_to(
-                message,
-                "⏳ Model házir oqıtılıp atır. Pitkenshe kútiń...",
-                reply_markup=main_menu_keyboard(),
-            )
-            return
-        is_training = True
-
-    bot.reply_to(
-        message,
-        f"🔄 archive (1) papkasınan súwretler júklenip, model ({EPOCHS} epoch) qayta oqıtılıp atır...\n"
-        f"Bul biraz waqıt alıwı múmkin, ótinish kútiń.",
-        reply_markup=main_menu_keyboard(),
-    )
-    threading.Thread(target=retrain_worker, args=(chat_id,), daemon=True).start()
-
-
-@bot.message_handler(
-    func=lambda message: user_states.get(message.chat.id) == "addition_name"
-)
-def get_person_name(message):
-    person_name = message.text.strip()
-    if not person_name:
-        bot.reply_to(message, "Bos bolmaǵan at kiritiń.")
-        return
-
-    user_states[message.chat.id] = {
-        "state": "addition_photo",
-        "name": person_name,
-        "step": 0,
-    }
-    ask_next_angle(
-        message.chat.id,
-        person_name,
-        0,
-        prefix_text=f"Raxmet aǵa! '{person_name}' ushın {TOTAL_ANGLES} dana rakursda súwret alamız.\n\n",
-    )
-
-
-@bot.message_handler(content_types=["photo"])
-def handle_photo(message):
-    chat_id = message.chat.id
-    state = user_states.get(chat_id)
-
-    if not state:
-        bot.reply_to(
-            message,
-            "Aldın túymelerden birin tanlań.",
-            reply_markup=main_menu_keyboard(),
-        )
-        return
-
-    file_info = bot.get_file(message.photo[-1].file_id)
-    downloaded_file = bot.download_file(file_info.file_path)
-
-    if state == "recognition":
-        if model is None or label_encoder is None:
-            bot.reply_to(
-                message,
-                "Model yamasa encoder ele júklenbegen.",
-                reply_markup=main_menu_keyboard(),
-            )
-            return
-
-        img = preprocess_image(downloaded_file)
-        if img is None:
-            bot.reply_to(
-                message, "Súwretti oqıp bolmadı. Ótinish, basqa súwret jiberiń."
-            )
-            return
-
-        preds = model.predict(img, verbose=0)[0]
-        top_indices = np.argsort(preds)[::-1][:3]
-
-        top_name = label_encoder.inverse_transform([int(top_indices[0])])[0]
-        top_conf = float(preds[int(top_indices[0])]) * 100.0
-
-        other_lines = []
-        for idx in top_indices[1:]:
-            name_i = label_encoder.inverse_transform([int(idx)])[0]
-            conf_i = float(preds[int(idx)]) * 100.0
-            other_lines.append(f"• {name_i}: {conf_i:.2f}%")
-
-        others_text = "\n".join(other_lines)
-        bot.reply_to(
-            message,
-            f"👤 Eń jaqın maslıq: {top_name}\n"
-            f"📊 Anıqlanıw dárejesi: {top_conf:.2f}%\n\n"
-            f"Basqa jaqın variantlar:\n{others_text}",
-            reply_markup=main_menu_keyboard(),
-        )
-        user_states[chat_id] = None
-
-    elif isinstance(state, dict) and state.get("state") == "addition_photo":
-        person_name = state.get("name")
-        step = state.get("step", 0)
-        angle_slug, _ = ANGLES[step]
-
-        person_dir = os.path.join(DATA_DIR, person_name)
-        os.makedirs(person_dir, exist_ok=True)
-
-        desired_filename = f"{angle_slug}.jpg"
-        local_img_path = os.path.join(person_dir, desired_filename)
-
-        with open(local_img_path, "wb") as f:
-            f.write(downloaded_file)
-
-        ok, info_msg = upload_file_to_drive(
-            local_img_path,
-            desired_filename,
-            subfolder_name=person_name,
-            parent_root_id=ARCHIVE_FOLDER_ID,
-            mimetype="image/jpeg",
-        )
-
-        if not ok:
-            bot.reply_to(
-                message,
-                f"❌ Google Drive'ga júklewde qátelik júz berdi ({step + 1}/{TOTAL_ANGLES}-súwret):\n{info_msg}\n\n"
-                f"Sol rakursdagı súwretti qaytadan jiberiń yamasa '{BTN_CANCEL}' túymesin basıń.",
-                reply_markup=cancel_keyboard(),
-            )
-            return
-
-        next_step = step + 1
-        if next_step < TOTAL_ANGLES:
-            state["step"] = next_step
-            user_states[chat_id] = state
-            ask_next_angle(
-                chat_id,
-                person_name,
-                next_step,
-                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-súwret ({info_msg}) júklendi.\n\n",
-            )
-        else:
-            user_states[chat_id] = "ready_to_retrain"
-            bot.reply_to(
-                message,
-                f"🎉 '{person_name}' ushın barlıq {TOTAL_ANGLES} rakursdagı súwret bir papkaǵa (archive (1) -> '{person_name}') júklendi!\n\n"
-                f"Endi '{BTN_RETRAIN}' túymesin basıp modeldi jańalawıńız múmkin.",
-                reply_markup=retrain_prompt_keyboard(),
-            )
-
-
-if __name__ == "__main__":
-    print("Bot iske tústi...")
-    bot.polling(none_stop=True)
