@@ -69,13 +69,19 @@ def main_menu_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
     btn1 = types.KeyboardButton(BTN_RECOGNIZE)
     btn2 = types.KeyboardButton(BTN_ADD)
-    btn3 = types.KeyboardButton(BTN_RETRAIN)
-    markup.add(btn1, btn2, btn3)
+    markup.add(btn1, btn2)
     return markup
 
 
 def cancel_keyboard():
     markup = types.ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
+    markup.add(types.KeyboardButton(BTN_CANCEL))
+    return markup
+
+
+def retrain_prompt_keyboard():
+    markup = types.ReplyKeyboardMarkup(row_width=1, resize_keyboard=True)
+    markup.add(types.KeyboardButton(BTN_RETRAIN))
     markup.add(types.KeyboardButton(BTN_CANCEL))
     return markup
 
@@ -552,6 +558,16 @@ def start_addition(message):
 def start_retrain(message):
     global is_training
     chat_id = message.chat.id
+    state = user_states.get(chat_id)
+
+    if state != "ready_to_retrain":
+        bot.reply_to(
+            message,
+            "Aldın 7 rakursdagı súwretti tolıq qosıń.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
     user_states[chat_id] = None
 
     with training_lock:
@@ -691,12 +707,12 @@ def handle_photo(message):
                 prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-súwret ({info_msg}) júklendi.\n\n",
             )
         else:
-            user_states[chat_id] = None
+            user_states[chat_id] = "ready_to_retrain"
             bot.reply_to(
                 message,
                 f"🎉 '{person_name}' ushın barlıq {TOTAL_ANGLES} rakursdagı súwret bir papkaǵa (archive (1) -> '{person_name}') júklendi!\n\n"
                 f"Endi '{BTN_RETRAIN}' túymesin basıp modeldi jańalawıńız múmkin.",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=retrain_prompt_keyboard(),
             )
 
 
