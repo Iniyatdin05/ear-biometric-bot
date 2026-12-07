@@ -544,3 +544,181 @@ def start_recognition(message):
         message,
         "Anıqlaw ushın qulaq súwretin jiberiń.",
         reply_markup=cancel_keyboard(),
+    )
+
+
+@bot.message_handler(func=lambda message: message.text == BTN_ADD)
+def start_addition(message):
+    user_states[message.chat.id] = "addition_name"
+    bot.reply_to(
+        message,
+        "Jańa shaxstıń atın kiritiń (mısalı: Iniyatdin):",
+        reply_markup=cancel_keyboard(),
+    )
+
+
+@bot.message_handler(func=lambda message: message.text == BTN_RETRAIN)
+def start_retrain(message):
+    global is_training
+    chat_id = message.chat.id
+    state = user_states.get(chat_id)
+
+    if state != "ready_to_retrain":
+        bot.reply_to(
+            message,
+            "Aldın 7 rakursdagı súwretti tolıq qosıń.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    user_states[chat_id] = None
+
+    with training_lock:
+        if is_training:
+            bot.reply_to(
+                message,
+                "⏳ Model házir oqıtılıp atır. Pitkenshe kútiń...",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+        is_training = True
+
+    bot.reply_to(
+        message,
+        f"🔄 archive (1) papkasınan súwretler júklenip, model ({EPOCHS} epoch) qayta oqıtılıp atır...\n"
+        f"Bul biraz waqıt alıwı múmkin, ótinish kútiń.",
+        reply_markup=main_menu_keyboard(),
+    )
+    threading.Thread(target=retrain_worker, args=(chat_id,), daemon=True).start()
+
+
+@bot.message_handler(
+    func=lambda message: user_states.get(message.chat.id) == "addition_name"
+)
+def get_person_name(message):
+    person_name = message.text.strip()
+    if not person_name:
+        bot.reply_to(message, "Bos bolmaǵan at kiritiń.")
+        return
+
+    user_states[message.chat.id] = {
+        "state": "addition_photo",
+        "name": person_name,
+        "step": 0,
+    }
+    ask_next_angle(
+        message.chat.id,
+        person_name,
+        0,
+        prefix_text=f"Raxmet aǵa! '{person_name}' ushın {TOTAL_ANGLES} dana rakursda súwret alamız.\n\n",
+    )
+
+
+@bot.message_handler(content_types=["photo"])
+def handle_photo(message):
+    chat_id = message.chat.id
+    state = user_states.get(chat_id)
+
+    if not state:
+        bot.reply_to(
+            message,
+            "Aldın túymelerden birin tanlań.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    file_info = bot.get_file(message.photo[-1].file_id)
+    downloaded_file = bot.download_file(file_info.file_path)
+
+    if state == "recognition":
+        if model is None or label_encoder is None:
+            bot.reply_to(
+                message,
+                "Model yamasa encoder ele júklenbegen.",
+                reply_markup=main_menu_keyboard(),
+            )
+            return
+
+        img = preprocess_image(downloaded_file)
+        if img is None:
+            bot.reply_to(
+                message, "Súwretti oqıp bolmadı. Ótinish, basqa súwret jiberiń."
+            )
+            return
+
+        preds = model.predict(img, verbose=0)[0]
+        top_indices = np.argsort(preds)[::-1][:3]
+
+        top_name = label_encoder.inverse_transform([int(top_indices[0])])[0]
+        top_conf = float(preds[int(top_indices[0])]) * 100.0
+
+        other_lines = []
+        for idx in top_indices[1:]:
+            name_i = label_encoder.inverse_transform([int(idx)])[0]
+            conf_i = float(preds[int(idx)]) * 100.0
+            other_lines.append(f"• {name_i}: {conf_i:.2f}%")
+
+        others_text = "\n".join(other_lines)
+        bot.reply_to(
+            message,
+            f"👤 Eń jaqın maslıq: {top_name}\n"
+            f"📊 Anıqlanıw dárejesi: {top_conf:.2f}%\n\n"
+            f"Basqa jaqın variantlar:\n{others_text}",
+            reply_markup=main_menu_keyboard(),
+        )
+        user_states[chat_id] = None
+
+    elif isinstance(state, dict) and state.get("state") == "addition_photo":
+        person_name = state.get("name")
+        step = state.get("step", 0)
+        angle_slug, _ = ANGLES[step]
+
+        person_dir = os.path.join(DATA_DIR, person_name)
+        os.makedirs(person_dir, exist_ok=True)
+
+        desired_filename = f"{angle_slug}.jpg"
+        local_img_path = os.path.join(person_dir, desired_filename)
+
+        with open(local_img_path, "wb") as f:
+            f.write(downloaded_file)
+
+        ok, info_msg = upload_file_to_drive(
+            local_img_path,
+            desired_filename,
+            subfolder_name=person_name,
+            parent_root_id=ARCHIVE_FOLDER_ID,
+            mimetype="image/jpeg",
+        )
+
+        if not ok:
+            bot.reply_to(
+                message,
+                f"❌ Google Drive'ga júklewde qátelik júz berdi ({step + 1}/{TOTAL_ANGLES}-súwret):\n{info_msg}\n\n"
+                f"Sol rakursdagı súwretti qaytadan jiberiń yamasa '{BTN_CANCEL}' túymesin basıń.",
+                reply_markup=cancel_keyboard(),
+            )
+            return
+
+        next_step = step + 1
+        if next_step < TOTAL_ANGLES:
+            state["step"] = next_step
+            user_states[chat_id] = state
+            ask_next_angle(
+                chat_id,
+                person_name,
+                next_step,
+                prefix_text=f"✅ {step + 1}/{TOTAL_ANGLES}-súwret ({info_msg}) júklendi.\n\n",
+            )
+        else:
+            user_states[chat_id] = "ready_to_retrain"
+            bot.reply_to(
+                message,
+                f"🎉 '{person_name}' ushın barlıq {TOTAL_ANGLES} rakursdagı súwret bir papkaǵa (archive (1) -> '{person_name}') júklendi!\n\n"
+                f"Endi '{BTN_RETRAIN}' túymesin basıp modeldi jańalawıńız múmkin.",
+                reply_markup=retrain_prompt_keyboard(),
+            )
+
+
+if __name__ == "__main__":
+    print("Bot iske tústi...")
+    bot.polling(none_stop=True)
